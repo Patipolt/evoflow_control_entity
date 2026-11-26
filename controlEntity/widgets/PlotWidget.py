@@ -6,6 +6,8 @@ Author: Patipol Thanuphol, Scientific Researcher at ZHAW — thau@zhaw.ch | pati
 Created: April 2026
 """
 
+from __future__ import annotations
+
 import time
 import os
 import configparser
