@@ -7,6 +7,7 @@ Created: April 2026
 """
 
 import struct
+from typing import Optional
 
 import serial
 import time
@@ -16,6 +17,17 @@ from evoflow.protocol import (
     ProtocolPacket,
     Component,
     CMD,
+    CalCMD,
+    CAL_STATUS_X_JOG,
+    CAL_STATUS_Y_JOG,
+    CAL_STATUS_Z_JOG,
+    CAL_STATUS_HOMED,
+    CAL_STATUS_Z_AT_HOME,
+    CAL_STATUS_SAMPLER_BUSY,
+    CAL_STATUS_NEEDS_SYNC,
+    CAL_VALID_WASTE,
+    CAL_VALID_A1,
+    COMMAND_SPECS,
     ADDR_GUI,
     ADDR_SAMPLE_EXTRACTION_NUCLEO,
     build_packet,
@@ -56,6 +68,86 @@ class SampleExtractionTelemetry:
         self.fan4_speed_duty_cycle  : float = 0.0
 
 
+class SamplerMotionStatus:
+    """Axis position and motion state of the sampler, read for the calibration"""
+    def __init__(self):
+        self.x = 0.0  # mm
+        self.y = 0.0  # mm
+        self.z = 0.0  # mm
+        self.busy_x = False
+        self.busy_y = False
+        self.busy_z = False
+        self.homed = False
+        self.z_at_home = False
+        self.sampler_busy = False
+        self.needs_sync = False  # the Nucleo booted and has not received the GUI calibration yet
+
+    def set_status_byte(self, status: int):
+        self.busy_x = bool(status & CAL_STATUS_X_JOG)
+        self.busy_y = bool(status & CAL_STATUS_Y_JOG)
+        self.busy_z = bool(status & CAL_STATUS_Z_JOG)
+        self.homed = bool(status & CAL_STATUS_HOMED)
+        self.z_at_home = bool(status & CAL_STATUS_Z_AT_HOME)
+        self.sampler_busy = bool(status & CAL_STATUS_SAMPLER_BUSY)
+        self.needs_sync = bool(status & CAL_STATUS_NEEDS_SYNC)
+
+    def is_axis_busy(self, axis: int) -> bool:
+        return (self.busy_x, self.busy_y, self.busy_z)[axis]
+
+    def is_moving(self) -> bool:
+        return self.busy_x or self.busy_y or self.busy_z or self.sampler_busy
+
+
+class SamplerCalibrationData:
+    """Calibrated Waste and A1 positions in mm. The RPi copy is the master, the Nucleo flash only a cache."""
+    def __init__(self, valid: int = 0, waste_x: float = 0.0, waste_z: float = 0.0,
+                 a1_x: float = 0.0, a1_y: float = 0.0, a1_z: float = 0.0):
+        self.valid = valid  # CAL_VALID_WASTE | CAL_VALID_A1
+        self.waste_x = waste_x
+        self.waste_z = waste_z
+        self.a1_x = a1_x
+        self.a1_y = a1_y
+        self.a1_z = a1_z
+
+    def to_dict(self) -> dict:
+        return {
+            "valid": self.valid,
+            "waste": {"x": self.waste_x, "z": self.waste_z},
+            "a1": {"x": self.a1_x, "y": self.a1_y, "z": self.a1_z},
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "SamplerCalibrationData":
+        return cls(
+            valid=int(data.get("valid", 0)),
+            waste_x=float(data["waste"]["x"]),
+            waste_z=float(data["waste"]["z"]),
+            a1_x=float(data["a1"]["x"]),
+            a1_y=float(data["a1"]["y"]),
+            a1_z=float(data["a1"]["z"]),
+        )
+
+    def same_values(self, other: "SamplerCalibrationData", tol: float = 1e-3) -> bool:
+        """Compare the valid mask and the values of the valid parts only
+        (the Nucleo uses its own defaults for parts that are not valid)"""
+        if self.valid != other.valid:
+            return False
+        pairs = []
+        if self.valid & CAL_VALID_WASTE:
+            pairs += [(self.waste_x, other.waste_x), (self.waste_z, other.waste_z)]
+        if self.valid & CAL_VALID_A1:
+            pairs += [(self.a1_x, other.a1_x), (self.a1_y, other.a1_y), (self.a1_z, other.a1_z)]
+        return all(abs(a - b) <= tol for a, b in pairs)
+
+    def describe(self) -> str:
+        parts = []
+        if self.valid & CAL_VALID_WASTE:
+            parts.append(f"Waste X {self.waste_x:.2f} Z {self.waste_z:.2f}")
+        if self.valid & CAL_VALID_A1:
+            parts.append(f"A1 X {self.a1_x:.2f} Y {self.a1_y:.2f} Z {self.a1_z:.2f}")
+        return ", ".join(parts) if parts else "not calibrated"
+
+
 class SampleExtractionDevice:
     """Class representing the Sample Extraction device, handling serial communication and telemetry"""
     def __init__(
@@ -72,6 +164,8 @@ class SampleExtractionDevice:
         self.serial = None
         self._rx_buffer = bytearray()
         self.sample_extraction_telemetry = SampleExtractionTelemetry()
+        self.motion_status = SamplerMotionStatus()
+        self._cal_seq = 0  # sequence byte of one-shot calibration commands (JOG, CALIBRATION_DATA write)
 
         self.protocol_packet = ProtocolPacket(
             sender=sender_addr,
@@ -320,4 +414,89 @@ class SampleExtractionDevice:
                 ))
                 return False
             return True
+
+    # ===============================
+    # Calibration (Component.CALIBRATION)
+    # ===============================
+
+    def _request(self, id1: int, id2: int, payload: Optional[bytes] = None, is_write: bool = False) -> Optional[ProtocolPacket]:
+        """Send one packet. For a read, return the matching reply (None if there is none).
+        Read requests are zero-filled to the payload length the spec expects.
+        Raises serial.SerialException if the port is closed or the reply times out."""
+        if not self.serial or not self.serial.is_open:
+            raise serial.SerialException("Serial port is not open")
+
+        if payload is None:
+            spec = COMMAND_SPECS.get((id1, id2, self.protocol_packet.receiver_addr))
+            payload = bytes(spec.payload_len if spec else 0)
+
+        self.protocol_packet.is_write = is_write
+        self.protocol_packet.id1 = id1
+        self.protocol_packet.id2 = id2
+        self.protocol_packet.payload = payload
+        packet_bytes = build_packet(self.protocol_packet)
+        if not is_write:
+            # Same as get_all_telemetry: drop stale bytes so the next frame is the reply to this request
+            self.serial.reset_input_buffer()
+            self._rx_buffer.clear()
+        self.serial.write(packet_bytes)
+        if verbose:
+            print(f"Sent calibration command id1={id1} id2={id2} write={is_write} -> {packet_bytes.hex()}")
+
+        if is_write:
+            return None
+
+        response = parse_packet(self.read_serial())
+        if response is None or not self._is_expected_response(response, id1, id2):
+            return None
+        return response
+
+    def _next_seq(self) -> int:
+        """Next calibration sequence byte (1..255, never 0, the Nucleo's start value)"""
+        self._cal_seq = self._cal_seq % 255 + 1
+        return self._cal_seq
+
+    def sync_seq(self):
+        """Continue the sequence from the last one the Nucleo handled (e.g. after a GUI restart)"""
+        ack = self.get_ack()
+        if ack is not None:
+            self._cal_seq = ack[0]
+
+    def jog(self, axis: int, distance_mm: float) -> int:
+        """Relative move of one axis. Returns the sequence byte to match against the ACK."""
+        seq = self._next_seq()
+        self._request(Component.CALIBRATION, CalCMD.JOG, struct.pack('<BBf', seq, axis, distance_mm), is_write=True)
+        return seq
+
+    def set_calibration(self, data: SamplerCalibrationData) -> int:
+        """Write the calibration to the Nucleo. Returns the sequence byte to match against the ACK."""
+        seq = self._next_seq()
+        payload = struct.pack('<BBfffff', seq, data.valid, data.waste_x, data.waste_z, data.a1_x, data.a1_y, data.a1_z)
+        self._request(Component.CALIBRATION, CalCMD.CALIBRATION_DATA, payload, is_write=True)
+        return seq
+
+    def get_calibration(self) -> Optional[SamplerCalibrationData]:
+        """Read the calibration the Nucleo is using"""
+        response = self._request(Component.CALIBRATION, CalCMD.CALIBRATION_DATA)
+        if response is None:
+            return None
+        _seq, *values = struct.unpack('<BBfffff', response.payload)
+        return SamplerCalibrationData(*values)
+
+    def get_ack(self) -> Optional[tuple]:
+        """Return (last handled seq, result) or None"""
+        response = self._request(Component.CALIBRATION, CalCMD.ACK)
+        if response is None:
+            return None
+        return struct.unpack('<BB', response.payload)
+
+    def get_motion_status(self) -> Optional[SamplerMotionStatus]:
+        """Read axis position and status bits into self.motion_status"""
+        position = self._request(Component.CALIBRATION, CalCMD.AXIS_POSITION)
+        status = self._request(Component.CALIBRATION, CalCMD.MOTION_STATUS)
+        if position is None or status is None:
+            return None
+        self.motion_status.x, self.motion_status.y, self.motion_status.z = struct.unpack('<fff', position.payload)
+        self.motion_status.set_status_byte(status.payload[0])
+        return self.motion_status
 

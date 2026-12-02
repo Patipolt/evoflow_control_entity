@@ -195,6 +195,16 @@ bool Protocol_CPP::get_command_spec(uint8_t sender, uint8_t id1, uint8_t id2, si
         default: return false;
         }
 
+    case COMPONENT_CALIBRATION:
+        switch (id2) {
+        case CMD_CAL_JOG:              payload_len = N_BYTE_CAL_JOG;           allow_read = false; allow_write = true;  return true;
+        case CMD_CAL_AXIS_POSITION:    payload_len = N_BYTE_CAL_AXIS_POSITION; allow_read = true;  allow_write = false; return true;
+        case CMD_CAL_MOTION_STATUS:    payload_len = N_BYTE_CAL_MOTION_STATUS; allow_read = true;  allow_write = false; return true;
+        case CMD_CAL_CALIBRATION_DATA: payload_len = N_BYTE_CAL_DATA;          allow_read = true;  allow_write = true;  return true;
+        case CMD_CAL_ACK:              payload_len = N_BYTE_CAL_ACK;           allow_read = true;  allow_write = false; return true;
+        default: return false;
+        }
+
     case COMPONENT_TELEMETRY:
         switch(sender) {
         case ADDR_EVOFLOW_NUCLEO:

@@ -74,7 +74,8 @@ class Logic(QObject):
                                                               timeout= config.getfloat("SampleExtraction", "serial_timeout"),
                                                               sender_addr= config.getint("HMI", "address"),
                                                               receiver_addr= config.getint("SampleExtraction", "address"),
-                                                              sampling_rate_ms= config.getint("SampleExtraction", "sampling_rate_ms", fallback=200))
+                                                              sampling_rate_ms= config.getint("SampleExtraction", "sampling_rate_ms", fallback=200),
+                                                              calibration_sync_required= config.getboolean("SampleExtraction", "calibration_sync_required", fallback=True))
         self.sample_extraction_worker.moveToThread(self.sample_extraction_thread)
         self.sample_extraction_thread.started.connect(self.sample_extraction_worker.start)
         self.sample_extraction_thread.start()

@@ -45,6 +45,13 @@ N_BYTE_FLOAT = 4
 N_BYTE_READ_ALL = 132 # for all read-commands for evoflow telemetry, (SUM of all payload lengths)
 N_BYTE_READ_ALL_SE = 76 # for all read-commands for sample extraction telemetry, (SUM of all payload lengths)
 
+# Sampler calibration (Component.CALIBRATION) payload lengths
+N_BYTE_CAL_JOG = 6               # <BBf>     seq, axis, signed distance mm
+N_BYTE_CAL_AXIS_POSITION = 12    # <fff>     X, Y, Z mm
+N_BYTE_CAL_MOTION_STATUS = 1     # <B>       status bits (CAL_STATUS_*)
+N_BYTE_CAL_DATA = 22             # <BBfffff> seq (write; 0 on read), valid mask, waste_x, waste_z, a1_x, a1_y, a1_z
+N_BYTE_CAL_ACK = 2               # <BB>      last handled seq, result (CalResult)
+
 
 # ===============================
 # Addresses
@@ -70,6 +77,7 @@ class Component(IntEnum):
 	TEMP_ARRAY = 17
 	FAN_MODULE = 18
 	LEVEL_SENSOR = 19
+	CALIBRATION = 20
 	TELEMETRY = 100
 
 
@@ -90,6 +98,54 @@ class CMD(IntEnum):
 	START = 1
 	DONE_FLAG = 2
 	READ_ALL = 0
+
+
+class CalCMD(IntEnum):
+	"""Commands (id2) of Component.CALIBRATION, kept apart from CMD so the values do not alias"""
+	JOG = 0
+	AXIS_POSITION = 1
+	MOTION_STATUS = 2
+	# 3 is unused
+	CALIBRATION_DATA = 4
+	ACK = 5
+
+
+class CalAxis(IntEnum):
+	X = 0
+	Y = 1
+	Z = 2
+
+
+class CalTarget(IntEnum):
+	"""Position taught in the calibration window (GUI side only, not sent on the wire)"""
+	WASTE = 1
+	A1 = 2
+
+
+class CalResult(IntEnum):
+	OK = 0
+	NOT_HOMED = 1
+	BUSY = 2
+	Z_NOT_AT_HOME = 3
+	OUT_OF_WORKSPACE = 4
+	FLASH_ERROR = 5
+
+
+# MOTION_STATUS bits
+CAL_STATUS_X_JOG = 0x01
+CAL_STATUS_Y_JOG = 0x02
+CAL_STATUS_Z_JOG = 0x04
+CAL_STATUS_HOMED = 0x08
+CAL_STATUS_Z_AT_HOME = 0x10
+CAL_STATUS_SAMPLER_BUSY = 0x20
+CAL_STATUS_NEEDS_SYNC = 0x40      # set at every Nucleo boot until the GUI has written its calibration
+
+# CALIBRATION_DATA valid mask bits
+CAL_VALID_WASTE = 0x01
+CAL_VALID_A1 = 0x02
+
+# Largest X/Y jog that is allowed while the needle is not at Z home
+CAL_MAX_XY_JOG_AWAY_FROM_Z_HOME_MM = 5.0
 
 
 @dataclass
@@ -142,6 +198,12 @@ COMMAND_SPECS: Dict[Tuple[int, int, int], CommandSpec] = {
 	(Component.FAN_MODULE, 3, ADDR_SAMPLE_EXTRACTION_NUCLEO): CommandSpec(payload_len=N_FAN_SE_MODULE*N_BYTE_FLOAT, allow_read=True, allow_write=False),
 	# Level sensor
 	(Component.LEVEL_SENSOR, 0, ADDR_EVOFLOW_NUCLEO): CommandSpec(payload_len=N_LEVEL_SENSOR*N_SINGLE_BYTE, allow_read=True, allow_write=False),
+	# Sampler calibration
+	(Component.CALIBRATION, CalCMD.JOG, ADDR_SAMPLE_EXTRACTION_NUCLEO): CommandSpec(payload_len=N_BYTE_CAL_JOG, allow_read=False, allow_write=True),
+	(Component.CALIBRATION, CalCMD.AXIS_POSITION, ADDR_SAMPLE_EXTRACTION_NUCLEO): CommandSpec(payload_len=N_BYTE_CAL_AXIS_POSITION, allow_read=True, allow_write=False),
+	(Component.CALIBRATION, CalCMD.MOTION_STATUS, ADDR_SAMPLE_EXTRACTION_NUCLEO): CommandSpec(payload_len=N_BYTE_CAL_MOTION_STATUS, allow_read=True, allow_write=False),
+	(Component.CALIBRATION, CalCMD.CALIBRATION_DATA, ADDR_SAMPLE_EXTRACTION_NUCLEO): CommandSpec(payload_len=N_BYTE_CAL_DATA, allow_read=True, allow_write=True),
+	(Component.CALIBRATION, CalCMD.ACK, ADDR_SAMPLE_EXTRACTION_NUCLEO): CommandSpec(payload_len=N_BYTE_CAL_ACK, allow_read=True, allow_write=False),
 	# Telemetry
 	(Component.TELEMETRY, 0, ADDR_EVOFLOW_NUCLEO): CommandSpec(payload_len=N_BYTE_READ_ALL, allow_read=True, allow_write=False),
 	(Component.TELEMETRY, 0, ADDR_SAMPLE_EXTRACTION_NUCLEO): CommandSpec(payload_len=N_BYTE_READ_ALL_SE, allow_read=True, allow_write=False),

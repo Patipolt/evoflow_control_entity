@@ -13,10 +13,11 @@ import configparser
 from PySide6.QtWidgets import QApplication, QMainWindow, QMessageBox, QWidget, QVBoxLayout, QLCDNumber, QLineEdit, QComboBox, QCalendarWidget, QTextEdit, QTimeEdit
 from PySide6.QtWidgets import QPushButton, QGroupBox, QTabWidget, QTableView, QMenuBar, QStatusBar, QLabel, QCheckBox, QColorDialog, QHBoxLayout, QSizePolicy
 from PySide6.QtUiTools import QUiLoader
-from PySide6.QtCore import Qt, QFile, QTimer, QDate, QTime, QIODeviceBase, QEvent
+from PySide6.QtCore import Qt, QFile, QTimer, QDate, QTime, QIODeviceBase, QEvent, QMetaObject
 from PySide6.QtGui import QKeyEvent, QTextCharFormat, QStandardItemModel, QStandardItem, QWheelEvent, QCloseEvent, QAction, QPixmap
 from controlEntity.widgets.evoflowWidget import EvoFlowWidget
 from controlEntity.widgets.sampleExtractionWidget import SampleExtractionWidget
+from controlEntity.widgets.samplerCalibrationDialog import SamplerCalibrationDialog
 from controlEntity.widgets.PlotWidget import PlotWidget
 from controlEntity.logic.ntfy_worker import NtfyWorker
 
@@ -138,6 +139,10 @@ class MainUI(QMainWindow):
         self.logic.sampling_policy_worker.turn_pump_4_on_off.connect(self.evoflow_widget.handle_turn_pump_4_on_off,Qt.ConnectionType.QueuedConnection,)
         self.logic.sampling_policy_worker.sample_extraction_event.connect(self.logic.data_logging_worker.handle_sample_extraction_event)
 
+        # Sampler calibration
+        self.sample_extraction_widget.calibration_requested.connect(self.open_sampler_calibration)
+        self.logic.sample_extraction_worker.sample_extraction_rejected.connect(self._on_sample_extraction_rejected, Qt.ConnectionType.QueuedConnection)
+
         # =====================================
         # Plot / Data logging signals
         # =====================================
@@ -158,6 +163,41 @@ class MainUI(QMainWindow):
         self.logic.data_logging_worker.annotation_for_selected_x_axis.connect(self.plot_widget.display_annotation_for_selected_x_axis)
         self.logic.data_logging_worker.update_configuration_requested.connect(self.plot_widget._on_update_configuration_clicked)
 
+
+    def open_sampler_calibration(self):
+        """Open the calibration window and wire it to the sample extraction worker"""
+        worker = self.logic.sample_extraction_worker
+        dialog = SamplerCalibrationDialog(self)
+
+        worker_to_dialog = [
+            (worker.motion_status_updated, dialog.on_motion_status),
+            (worker.homing_finished, dialog.on_homing_finished),
+            (worker.jog_finished, dialog.on_jog_finished),
+            (worker.calibration_saved, dialog.on_calibration_saved),
+        ]
+        for signal, slot in worker_to_dialog:
+            signal.connect(slot, Qt.ConnectionType.QueuedConnection)
+
+        # Worker lives in its own thread, so these calls are queued into it
+        dialog.home_requested.connect(worker.home_sampler)
+        dialog.jog_requested.connect(worker.jog_axis)
+        dialog.save_requested.connect(worker.save_calibration)
+
+        def on_finished(_result):
+            for signal, slot in worker_to_dialog:
+                signal.disconnect(slot)
+            QMetaObject.invokeMethod(worker, "end_calibration", Qt.ConnectionType.QueuedConnection)
+        dialog.finished.connect(on_finished)
+
+        QMetaObject.invokeMethod(worker, "begin_calibration", Qt.ConnectionType.QueuedConnection)
+        dialog.show()  # show(), not open(): open() would reset the modality to WindowModal
+
+    def _on_sample_extraction_rejected(self, reason: str):
+        """The worker refused a sample extraction (calibration window open or calibration not synced)"""
+        if self.sample_extraction_widget.sample_extraction_auto_mode:
+            self.sample_extraction_widget._on_stop_auto_clicked()  # same as pressing Stop
+            reason += "\n\nAuto sampling was stopped."
+        QMessageBox.warning(self, "Sample Extraction", reason)
 
     def closeEvent(self, event: QCloseEvent):
         """Stop background threads before the main window closes"""

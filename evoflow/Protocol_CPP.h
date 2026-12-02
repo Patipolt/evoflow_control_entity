@@ -33,6 +33,13 @@
 #define N_BYTE_READ_ALL                 132U  // for all read-commands for evoflow telemetry, (SUM of all payload lengths)
 #define N_BYTE_READ_ALL_SE              76U   // for all read-commands for sample extraction telemetry, (SUM of all payload lengths)
 
+// Sampler calibration (COMPONENT_CALIBRATION) payload lengths
+#define N_BYTE_CAL_JOG                  6U    // seq, axis, float mm
+#define N_BYTE_CAL_AXIS_POSITION        12U   // float X, Y, Z mm
+#define N_BYTE_CAL_MOTION_STATUS        1U    // status bits (CAL_STATUS_*)
+#define N_BYTE_CAL_DATA                 22U   // seq (write; 0 on read), valid mask, waste_x, waste_z, a1_x, a1_y, a1_z
+#define N_BYTE_CAL_ACK                  2U    // last handled seq, result
+
 // Addresses
 #define ADDR_GUI                        1U
 #define ADDR_EVOFLOW_NUCLEO             100U
@@ -49,6 +56,7 @@
 #define COMPONENT_TEMPERATURE_SENSOR    17U
 #define COMPONENT_FAN_MODULE            18U
 #define COMPONENT_LEVEL_SENSOR          19U
+#define COMPONENT_CALIBRATION           20U
 #define COMPONENT_TELEMETRY             100U
 
 // Commands (id2)
@@ -65,6 +73,35 @@
 #define CMD_START                       1U
 #define CMD_DONE_FLAG                   2U
 #define CMD_READ_ALL                    0U
+
+// Commands (id2) of COMPONENT_CALIBRATION
+#define CMD_CAL_JOG                     0U
+#define CMD_CAL_AXIS_POSITION           1U
+#define CMD_CAL_MOTION_STATUS           2U
+// 3 is unused
+#define CMD_CAL_CALIBRATION_DATA        4U
+#define CMD_CAL_ACK                     5U
+
+// CMD_CAL_MOTION_STATUS bits
+#define CAL_STATUS_X_JOG                0x01U
+#define CAL_STATUS_Y_JOG                0x02U
+#define CAL_STATUS_Z_JOG                0x04U
+#define CAL_STATUS_HOMED                0x08U
+#define CAL_STATUS_Z_AT_HOME            0x10U
+#define CAL_STATUS_SAMPLER_BUSY         0x20U
+#define CAL_STATUS_NEEDS_SYNC           0x40U // set at boot until the GUI has written its calibration
+
+// CMD_CAL_CALIBRATION_DATA valid mask bits
+#define CAL_VALID_WASTE                 0x01U
+#define CAL_VALID_A1                    0x02U
+
+// CMD_CAL_ACK result codes
+#define CAL_RESULT_OK                   0U
+#define CAL_RESULT_NOT_HOMED            1U
+#define CAL_RESULT_BUSY                 2U
+#define CAL_RESULT_Z_NOT_AT_HOME        3U
+#define CAL_RESULT_OUT_OF_WORKSPACE     4U
+#define CAL_RESULT_FLASH_ERROR          5U
 
 typedef struct ProtocolPacket_t {
     uint8_t sender = 0;

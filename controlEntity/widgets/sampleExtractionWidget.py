@@ -152,6 +152,7 @@ class SampleExtractionWidget(QWidget):
     auto_mode_volume_per_sample_changed = Signal(int)
     sample_extraction_auto_mode_changed = Signal(bool)
     reset_filled_tray_requested = Signal()
+    calibration_requested = Signal()
 
     def __init__(self, width: int=560, height: int=195):
         """"Initialize the SampleExtractionWidget"""
@@ -263,6 +264,9 @@ class SampleExtractionWidget(QWidget):
         self.reset_filled_tray_btn = QPushButton("Reset Filled\nTray", self)
         self.reset_filled_tray_btn.setGeometry(116, 52, 80, 35)
         self.reset_filled_tray_btn.setStyleSheet(button_style)
+        self.calibration_button = QPushButton("Calibrate", self)
+        self.calibration_button.setGeometry(205, 28, 85, 20)   # above the waste bottle
+        self.calibration_button.setStyleSheet(button_style)
 
         self.auto_manual_customized_btn = CustomizedImageButton(110, 40, False, "Manual.png", "Auto.png", "Auto_Man_pressed.png", self)
         self.auto_manual_customized_btn.move(5, 50)
@@ -309,6 +313,7 @@ class SampleExtractionWidget(QWidget):
         self.sample_extraction_rack.rack_position_selected.connect(self._on_rack_position_selected)
         self.reset_filled_tray_btn.clicked.connect(self.sample_extraction_rack.reset_filled_positions)
         self.reset_filled_tray_btn.clicked.connect(self.reset_filled_tray_requested)
+        self.calibration_button.clicked.connect(self.calibration_requested)
 
 
     def _on_rack_position_selected(self, position):
@@ -378,6 +383,7 @@ class SampleExtractionWidget(QWidget):
             self.start_position_edit.setEnabled(False)
             self.sampling_interval_edit.setEnabled(False)
             self.volume_per_sample_edit.setEnabled(False)
+        self.calibration_button.setEnabled(not self.sample_extraction_auto_mode)  # no calibration in auto mode
         self.sample_extraction_auto_mode_changed.emit(self.sample_extraction_auto_mode)      
 
     @Slot(SampleExtractionTelemetry)
