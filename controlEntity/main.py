@@ -1,4 +1,5 @@
 """
+
 Entry point for the EvoFlow control entity application.
 
 Creates the PySide6 application, instantiates the Logic coordinator,
